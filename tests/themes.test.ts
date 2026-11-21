@@ -1,8 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 
-import { fileOf, withoutOurs } from '../hooks/register'
+import { withoutOurs } from '../hooks/register'
+import { lookOf, sceneOk } from '../hooks/native'
 import { THEMES, parseUserTheme, tile } from '../hooks/themes'
-import { sceneModule } from '../tools/assemble.mjs'
+
+const props = { hasSurvey: false, isWorking: false, maxRows: 40, columns: 100 }
+const ran = { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
 
 test('a person\'s own theme is read as a simple theme, and a bad one is refused', async () => {
   const good = parseUserTheme(JSON.stringify({ id: 'my-dusk', name: 'My Dusk', tagline: 't', bg: '#112233', text: '#eeeeee',
@@ -10,29 +13,25 @@ test('a person\'s own theme is read as a simple theme, and a bad one is refused'
   expect(good?.css).toBe('html{}')
   expect(good?.vars).toEqual({ 'cds-radius': '6px' })
   expect(good?.wallpaper).toBeUndefined()
-  const own = { id: 'snowy', name: 'Snowy', bg: '#000000', text: '#ffffff', accent: '#ff0000', wallpaper: 'snowy' }
-  expect(parseUserTheme(JSON.stringify(own), undefined, true)?.wallpaper).toBe('snowy')
-  expect(parseUserTheme(JSON.stringify(own))?.wallpaper).toBeUndefined()
-  expect(parseUserTheme(JSON.stringify({ ...own, wallpaper: 'moonlit' }), undefined, true)?.wallpaper).toBeUndefined()
   expect(parseUserTheme('{"id":"x y","name":"n","bg":"#000000","text":"#ffffff","accent":"#ff0000"}')).toBeUndefined()
   expect(parseUserTheme('{"id":"ok-id","name":"n","bg":"red","text":"#ffffff","accent":"#ff0000"}')).toBeUndefined()
   expect(parseUserTheme('not json')).toBeUndefined()
 })
 
-test('every theme has a tile the desktop takes, and Claude writes no colors', async () => {
+test('every theme has a tile the desktop takes, and a look for the theme API; Claude has none', async () => {
   for (const t of THEMES) expect(tile(t, true).length < 131072).toBe(true)
-  expect(fileOf(THEMES[0]!)).toBe('{}')
-  const sunset = JSON.parse(fileOf(THEMES[1]!, 'html{}'))
-  expect(sunset.accent).toBe('#ff8a6b')
-  expect(sunset.css).toBe('html{}')
-  expect(sunset.vars['cds-radius']).toBe('10px')
-  const look = JSON.parse(fileOf(THEMES[1]!, '', { motion: 'grid', speed: 2, cell: 14, veil: .6 }))
-  expect(look.motion).toBe('grid')
-  expect(look.speed).toBe(2)
-  expect(look.cell).toBe(14)
-  expect(look.veil).toBe(.6)
-  expect(JSON.parse(fileOf(THEMES[1]!, '', undefined, 'scenes/snowy.js?v=1')).scene).toBe('scenes/snowy.js?v=1')
-  expect(sceneModule("SCENES['snowy'] = {}")).toMatch(/^const \{ [^}]*\bsketch\b[^}]*\} = globalThis\.themesForClaude;\nSCENES/)
+  expect(lookOf(THEMES[0]!, false)).toBeUndefined()
+  // every built-in theme with colors makes a palette Desktop paints
+  for (const t of THEMES.slice(1)) expect(lookOf(t, false)?.colors).toBeDefined()
+  expect(lookOf(THEMES[1]!, false)?.backdrop).toBeUndefined()
+  const own = parseUserTheme(JSON.stringify({ id: 'sakura-night', name: 'Sakura Night', bg: '#1d1418', text: '#f3e1e8', accent: '#f08fae' }))!
+  expect(lookOf(own, true)?.backdrop).toEqual({ scene: 'sakura-night', glass: { blur: 14, tint: '#1d1418', opacity: .5 } })
+  // a scene is one pure-vector svg under the engine's cap
+  expect(sceneOk('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>')).toBe(true)
+  expect(sceneOk('<svg><image width="1" height="1"/></svg>')).toBe(false)
+  expect(sceneOk('<svg><a href="x"/></svg>')).toBe(false)
+  expect(sceneOk(`<svg>${' '.repeat(131072)}</svg>`)).toBe(false)
+  expect(sceneOk('<div/>')).toBe(false)
 })
 
 test('removing takes out only our entries from a shared slot, and the whole slot when it was ours', async () => {
@@ -45,38 +44,36 @@ test('removing takes out only our entries from a shared slot, and the whole slot
 
 test('the strip above the prompt shows only once opened, a button per theme, and closes', async ($, on) => {
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Box({}))
-  // the extension is copied and Claude Desktop restarted once `restarted` is true
-  let restarted = false
-  on('env.get', ($, e) =>
-    ({ value: e.name === 'APPDATA' ? 'C:\\AppData' : e.name === 'REACT_PROFILE' && restarted ? '1' : undefined }))
+  // an extension an earlier version installed is in the slot once `leftover` is true
+  let leftover = false
+  on('env.get', ($, e) => ({ value: e.name === 'APPDATA' ? 'C:\\AppData' : undefined }))
   on('fs.read', ($, e) => {
-    if (restarted && e.path.endsWith('manifest.json')) return { value: '{"content_scripts":[{"js":["theme.js"]}]}' }
+    if (leftover && e.path.endsWith('manifest.json')) return { value: '{"content_scripts":[{"js":["theme.js"]}]}' }
     throw new Error('ENOENT')
   })
-  const props = { hasSurvey: false, isWorking: false, maxRows: 40, columns: 100 }
   const shut = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
   expect(await shut.find({ key: 'close' })).toBeUndefined()
   await shut.unmount()
+  // no extension needed: the tiles are there at once, and nothing asks to install one
   await $.command.run({ command: 'themes' })
   const bare = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
-  expect(await bare.find({ key: 'install' })).toBeDefined()
-  for (const t of THEMES) expect(await bare.find({ key: `use-${t.id}` })).toBeUndefined()
+  expect(await bare.find({ key: 'install' })).toBeUndefined()
+  expect(await bare.find({ key: 'remove' })).toBeUndefined()
+  expect(await bare.find({ key: 'use-sakura' })).toBeDefined()
   await bare.unmount()
-  restarted = true
+  leftover = true
   await $.command.run({ command: 'themes' })
   await $.command.run({ command: 'themes' })
   const ui = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
-  expect(await ui.find({ key: 'install' })).toBeUndefined()
   expect(await ui.find({ key: 'remove' })).toBeDefined()
   // one kind at a time, opened on the worn theme's (Claude: a color theme)
   for (const t of THEMES) expect(!!(await ui.find({ key: `use-${t.id}` }))).toBe(!t.wallpaper)
-  expect(await ui.find({ key: 'speed' })).toBeUndefined()
   await ui.press({ key: 'tab-live' })
   for (const t of THEMES) expect(!!(await ui.find({ key: `use-${t.id}` }))).toBe(!!t.wallpaper)
-  expect(await ui.find({ key: 'speed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /moving scenes need the old extension/ })).toBeDefined()
   await ui.press({ key: 'tab-mine' })
   expect(await ui.find({ key: 'make-own' })).toBeDefined()
-  // Remove extension asks first, and Cancel takes it back
+  // Remove asks first, and Cancel takes it back
   await ui.press({ key: 'remove' })
   expect(await ui.find({ key: 'remove-yes' })).toBeDefined()
   await ui.press({ key: 'remove-no' })
@@ -88,174 +85,144 @@ test('the strip above the prompt shows only once opened, a button per theme, and
   await after.unmount()
 })
 
-test('on Windows the strip installs into the Claude-Data folder in use, else into %APPDATA%\\Claude', async ($, on) => {
+test('a pick goes through the theme API with the person\'s own scene, is kept, and Claude clears it', async ($, on) => {
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Box({}))
+  const mineDir = 'C:\\Users\\p\\.claude\\themes-for-claude'
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#1d1418"/></svg>'
+  const files: Record<string, string> = {
+    'sakura-night.json': JSON.stringify({ id: 'sakura-night', name: 'Sakura Night', tagline: 'Petals', bg: '#1d1418', text: '#f3e1e8', accent: '#f08fae' }),
+    'sakura-night.svg': svg,
+  }
+  on('env.get', ($, e) => ({ value: ({ APPDATA: 'C:\\Roaming', USERPROFILE: 'C:\\Users\\p' } as Record<string, string>)[e.name] }))
+  on('fs.exists', ($, e) => ({ value: e.path === mineDir }))
+  on('fs.list', ($, e) => ({ value: e.path === mineDir
+    ? Object.keys(files).map(name => ({ kind: 'file' as const, name, size: 1, mtimeMs: 1, isLink: false })) : [] }))
+  on('fs.read', ($, e) => {
+    const name = e.path.split('\\').at(-1)!
+    if (e.path.startsWith(mineDir) && Object.hasOwn(files, name)) return { value: files[name]! }
+    throw new Error('ENOENT')
+  })
+  const kept = new Map<string, unknown>()
+  on('store.get', ($, e) => ({ value: kept.get(e.key) }))
+  on('store.set', ($, e) => { kept.set(e.key, e.value); return { value: undefined } })
+  const sets: unknown[] = []
+  let clears = 0
+  on('theme.set', ($, e) => { sets.push(e); return { value: { isDrawn: true, requestId: 'r' } } })
+  on('theme.clear', () => { clears++; return { value: { isDrawn: false, reason: 'cleared' } } })
+  on('ui.toast', () => ({ value: undefined }))
+  await $.command.run({ command: 'themes' })
+  const ui = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
+  await ui.press({ key: 'tab-mine' })
+  await ui.press({ key: 'use-sakura-night' })
+  expect(sets.at(-1)).toEqual(expect.objectContaining({ backdrop: expect.objectContaining({ scene: 'sakura-night' }), colors: expect.anything() }))
+  expect(kept.get('current')).toBe('sakura-night')
+  // the scene is drawn behind the chat from the person's file
+  const back = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'Backdrop',
+    props: { scene: 'sakura-night', plugin: 'themes-for-claude', glass: { blur: 14, opacity: .5 } } })
+  expect((await back.find({ type: 'Svg' }))?.props.source).toBe(svg)
+  await back.unmount()
+  // another mod's backdrop is left alone
+  const other = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'Backdrop',
+    props: { scene: 'sakura-night', plugin: 'someone-else', glass: false } })
+  expect(await other.find({ type: 'Svg' })).toBeUndefined()
+  await other.unmount()
+  await ui.press({ key: 'tab-color' })
+  await ui.press({ key: 'use-claude' })
+  expect(clears).toBe(1)
+  expect(kept.get('current')).toBe('claude')
+  await ui.unmount()
+})
+
+test('on Windows the old extension is found in the Claude-Data folder in use, else in %APPDATA%\\Claude', async ($, on) => {
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Box({}))
   const id = 'extensions\\fmkadmapgofadopljbjfkapdkoienihi'
   const data = 'C:\\Local\\Claude-Data'
   let inUse = true // whether Claude-Data\claude_x holds Local State
-  const disk = new Map<string, string>()
+  const runs: string[][] = []
   on('env.get', ($, e) => ({ value: ({ APPDATA: 'C:\\Roaming', LOCALAPPDATA: 'C:\\Local' } as Record<string, string>)[e.name] }))
-  on('fs.exists', ($, e) => ({ value: e.path === data || (inUse && e.path === `${data}\\claude_x\\Local State`) || disk.has(e.path) }))
-  on('fs.list', ($, e) => ({ value: e.path === data ? [{ kind: 'directory', name: 'claude_x', size: 0, mtimeMs: 0 }] : [] }))
-  on('fs.write', ($, e) => { disk.set(e.path, e.text); return { value: undefined } })
+  on('fs.exists', ($, e) => ({ value: e.path === data || (inUse && e.path === `${data}\\claude_x\\Local State`) }))
+  on('fs.list', ($, e) => ({ value: e.path === data ? [{ kind: 'directory' as const, name: 'claude_x', size: 0, mtimeMs: 0, isLink: false }] : [] }))
   on('fs.read', ($, e) => {
-    if (disk.has(e.path)) return { value: disk.get(e.path)! }
-    const path = e.path.replaceAll('\\', '/') // (the mod's own files come as the engine spells them)
-    if (path.endsWith('/extension/manifest.json'))
-      return { value: '{"content_scripts":[{"js":["theme.js"]}],"web_accessible_resources":[{"resources":["theme.json"]}]}' }
-    if (path.includes('/extension/src/')) return { value: '' }
+    if (e.path.endsWith('manifest.json')) return { value: '{"content_scripts":[{"js":["theme.js"]}]}' }
     throw new Error('ENOENT')
   })
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
-  const props = { hasSurvey: false, isWorking: false, maxRows: 40, columns: 100 }
-  const install = async () => {
+  on('process.run', ($, e) => { runs.push([...e.argv]); return { value: ran } })
+  on('ui.toast', () => ({ value: undefined }))
+  const removeIt = async () => {
+    await $.command.run({ command: 'themes' })
     const ui = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
-    await ui.press({ key: 'install' })
+    await ui.press({ key: 'remove' })
+    await ui.press({ key: 'remove-yes' })
     await ui.unmount()
+    await $.command.run({ command: 'themes' })
   }
-
-  await $.command.run({ command: 'themes' })
-  await install()
-  expect(disk.has(`${data}\\claude_x\\${id}\\theme.js`)).toBe(true)
+  await removeIt()
+  expect(runs).toContainEqual(['cmd', '/c', 'rmdir', '/s', '/q', `${data}\\claude_x\\${id}`])
   inUse = false
-  // (closed and opened again: the check sees no extension in the other folder, so Install is back)
-  await $.command.run({ command: 'themes' })
-  await $.command.run({ command: 'themes' })
-  await install()
-  expect(disk.has(`C:\\Roaming\\Claude\\${id}\\theme.js`)).toBe(true)
+  await removeIt()
+  expect(runs).toContainEqual(['cmd', '/c', 'rmdir', '/s', '/q', `C:\\Roaming\\Claude\\${id}`])
 })
 
 test('on Windows removing clears REACT_PROFILE with setx and reg delete, and says so when setx fails', async ($, on) => {
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Box({}))
   const slot = 'C:\\Roaming\\Claude\\extensions\\fmkadmapgofadopljbjfkapdkoienihi'
-  const disk = new Map<string, string>()
   const runs: string[][] = []
   const toasts: string[] = []
   let setxCode = 0
   on('env.get', ($, e) => ({ value: e.name === 'APPDATA' ? 'C:\\Roaming' : undefined }))
-  on('fs.exists', ($, e) => ({ value: disk.has(e.path) }))
+  on('fs.exists', () => ({ value: false }))
   on('fs.list', () => ({ value: [] }))
-  on('fs.write', ($, e) => { disk.set(e.path, e.text); return { value: undefined } })
   on('fs.read', ($, e) => {
-    if (disk.has(e.path)) return { value: disk.get(e.path)! }
-    const path = e.path.replaceAll('\\', '/')
-    if (path.endsWith('/extension/manifest.json'))
-      return { value: '{"content_scripts":[{"js":["theme.js"]}],"web_accessible_resources":[{"resources":["theme.json"]}]}' }
-    if (path.includes('/extension/src/')) return { value: '' }
+    if (e.path === `${slot}\\manifest.json`) return { value: '{"content_scripts":[{"js":["theme.js"]}]}' }
     throw new Error('ENOENT')
   })
   on('process.run', ($, e) => {
     runs.push([...e.argv])
-    const exitCode = e.argv[0] === 'setx' && e.argv[2] === '' ? setxCode : 0
-    return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return { value: { ...ran, exitCode: e.argv[0] === 'setx' && e.argv[2] === '' ? setxCode : 0 } }
   })
   on('ui.toast', ($, e) => { toasts.push(e.text); return { value: undefined } })
-  const props = { hasSurvey: false, isWorking: false, maxRows: 40, columns: 100 }
-  const installThenRemove = async () => {
+  const removeIt = async () => {
     await $.command.run({ command: 'themes' })
-    const bare = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
-    await bare.press({ key: 'install' })
-    await bare.unmount()
     const ui = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
     await ui.press({ key: 'remove' })
     await ui.press({ key: 'remove-yes' })
     await ui.unmount()
-    const said = toasts.at(-1)
     await $.command.run({ command: 'themes' })
-    disk.clear()
-    return said
+    return toasts.at(-1)
   }
 
-  expect(await installThenRemove()).toMatch(/^Extension removed\. Restart/)
-  expect(runs).toContainEqual(['setx', 'REACT_PROFILE', '1'])
+  expect(await removeIt()).toMatch(/^The old extension is removed/)
   expect(runs).toContainEqual(['setx', 'REACT_PROFILE', ''])
   expect(runs).toContainEqual(['reg', 'delete', 'HKCU\\Environment', '/v', 'REACT_PROFILE', '/f'])
   expect(runs).toContainEqual(['cmd', '/c', 'rmdir', '/s', '/q', slot])
   setxCode = 1
-  expect(await installThenRemove()).toMatch(/REACT_PROFILE is still set/)
+  expect(await removeIt()).toMatch(/REACT_PROFILE is still set/)
 })
 
-test('a permission prompt marks the theme as waiting', async ($, on) => {
-  on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Box({}))
-  const event = 'C:\\Roaming\\Claude\\extensions\\fmkadmapgofadopljbjfkapdkoienihi\\event.json'
-  const events: { kind: string; state: string; tool: string }[] = []
-  on('env.get', ($, e) => ({ value: e.name === 'APPDATA' ? 'C:\\Roaming' : e.name === 'REACT_PROFILE' ? '1' : undefined }))
-  on('fs.exists', () => ({ value: false }))
-  let worn: Record<string, unknown> = {}
-  on('fs.write', ($, e) => {
-    if (e.path === event) events.push(JSON.parse(e.text))
-    if (e.path.endsWith('theme.json')) worn = JSON.parse(e.text)
-    return { value: undefined }
-  })
-  on('fs.read', ($, e) => {
-    if (e.path.endsWith('manifest.json')) return { value: '{"content_scripts":[{"js":["theme.js"]}]}' }
-    throw new Error('ENOENT')
-  })
-  on('tool.check', { tool: 'Bash' }, () => ({ decision: 'ask' }))
-  on('classic.PermissionRequest', () => ({ decision: { behavior: 'deny', message: 'test' } }))
-  on('ui.toast', () => ({ value: undefined }))
-  // (a theme worn first: with none, nothing is signalled)
-  await $.command.run({ command: 'themes' })
-  const ui = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt',
-    props: { hasSurvey: false, isWorking: false, maxRows: 40, columns: 100 } })
-  await ui.press({ key: 'tab-live' })
-  await ui.press({ key: 'use-moonlit' })
-  // each wallpaper dropdown writes the worn wallpaper again with its pick
-  await ui.select({ key: 'motion', value: 'smooth' })
-  await ui.select({ key: 'speed', value: '8' })
-  await ui.select({ key: 'cell', value: '22' })
-  await ui.select({ key: 'veil', value: '0' })
-  expect(worn).toEqual(expect.objectContaining({ id: 'moonlit', motion: 'smooth', speed: 8, cell: 22, veil: 0 }))
-  await ui.unmount()
-  await $.tool.call({ tool: 'Bash', command: 'ls' }).catch(() => undefined)
-  // (signal writes on its own, after the call has settled)
-  for (let i = 0; i < 100 && !events.some(e => e.kind === '' && e.state === 'waiting'); i++) await new Promise(r => setTimeout(r, 1))
-  expect(events).toContainEqual(expect.objectContaining({ kind: '', state: 'waiting', tool: 'Bash' }))
-})
-
-test('on macOS the strip installs into Application Support and sets REACT_PROFILE with launchctl, and removes both', async ($, on) => {
+test('on macOS removing takes out the slot, REACT_PROFILE and the LaunchAgent', async ($, on) => {
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Box({}))
   const home = '/Users/p', support = `${home}/Library/Application Support`
   const slot = `${support}/Claude/extensions/fmkadmapgofadopljbjfkapdkoienihi`
   const agent = `${home}/Library/LaunchAgents/com.github.0toshigami.themes-for-claude.plist`
-  // a small disk: what the mod writes, and its own extension's files as a stand-in
-  const disk = new Map<string, string>()
   const runs: string[][] = []
   on('env.get', ($, e) => ({ value: e.name === 'HOME' ? home : undefined }))
   // (run on Windows, the engine hands these hooks /Users/p as E:\Users\p)
   const posix = (p: string) => p.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
-  on('fs.exists', ($, e) => ({ value: posix(e.path) === `${support}/Claude` || disk.has(posix(e.path)) }))
+  on('fs.exists', () => ({ value: false }))
   on('fs.list', () => ({ value: [] }))
-  on('fs.write', ($, e) => { disk.set(posix(e.path), e.text); return { value: undefined } })
   on('fs.read', ($, e) => {
-    const path = posix(e.path)
-    if (disk.has(path)) return { value: disk.get(path)! }
-    if (path.endsWith('/extension/manifest.json'))
-      return { value: '{"content_scripts":[{"matches":["<all_urls>"],"js":["theme.js"]}],"web_accessible_resources":[{"resources":["theme.json"]}]}' }
-    if (path.includes('/extension/src/')) return { value: '' }
+    if (posix(e.path) === `${slot}/manifest.json`) return { value: '{"content_scripts":[{"js":["theme.js"]}]}' }
     throw new Error('ENOENT')
   })
-  on('process.run', ($, e) => {
-    runs.push([...e.argv])
-    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-  })
-  const props = { hasSurvey: false, isWorking: false, maxRows: 40, columns: 100 }
+  on('process.run', ($, e) => { runs.push([...e.argv]); return { value: ran } })
+  on('ui.toast', () => ({ value: undefined }))
 
   await $.command.run({ command: 'themes' })
-  const bare = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
-  await bare.press({ key: 'install' })
-  await bare.unmount()
-  expect(disk.has(`${slot}/theme.js`)).toBe(true)
-  expect(disk.get(`${slot}/manifest.json`)).toMatch(/"theme\.js"/)
-  expect(disk.get(agent)).toMatch(/<string>REACT_PROFILE<\/string><string>1<\/string>/)
-  expect(runs).toContainEqual(['launchctl', 'setenv', 'REACT_PROFILE', '1'])
-
   const ui = await $.ui.mount({ plugin: 'themes-for-claude', surface: 'desktop', component: 'AbovePrompt', props })
-  expect((await ui.find({ type: 'Text', text: /Cmd\+Q/ }))?.text).toMatch(/Quit Claude Desktop fully \(Cmd\+Q\)/)
   await ui.press({ key: 'remove' })
   await ui.press({ key: 'remove-yes' })
   await ui.unmount()
   expect(runs).toContainEqual(['launchctl', 'unsetenv', 'REACT_PROFILE'])
-  expect(runs).toContainEqual(['rm', '-f', agent])
-  expect(runs).toContainEqual(['rm', '-rf', slot])
+  expect(runs.map(r => r.map(posix))).toContainEqual(['rm', '-f', agent])
+  expect(runs.map(r => r.map(posix))).toContainEqual(['rm', '-rf', slot])
 })

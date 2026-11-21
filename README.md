@@ -1,5 +1,21 @@
 # Claude Desktop Themes
 
+> **This fork** paints through Claude Code's own theme API (`$.theme.set`), because Claude Desktop 6.28899 removed
+> the React DevTools extension slot (`REACT_PROFILE`) that the upstream mod loads its extension from (see upstream
+> issues #18 and #19). What changes:
+>
+> - Nothing to install or restart: `/themes`, pick, and the session repaints. The pick is kept for new sessions.
+> - Each theme's `bg`, `text` and `accent` become a full Claude Desktop palette.
+> - Your own theme can have a moving scene: put `<id>.svg` beside `<id>.json` in `~/.claude/themes-for-claude/`.
+>   It must be one pure-vector `<svg>` under 131,072 characters, with no `<image>`, script or link, animated with CSS
+>   in its own `<style>`.
+> - Fonts, corner shapes, shadows, tool-call reactions and the canvas wallpapers are gone: the theme API does not
+>   take CSS or scripts. The built-in live wallpapers keep their colors only.
+> - **Remove old extension** in the strip takes out what an earlier version installed, and `REACT_PROFILE`.
+>
+> Install this fork: `claude plugin marketplace add chxcodepro/claude-desktop-themes`, then
+> `claude plugin install themes-for-claude@claude-desktop-themes`.
+
 Themes for Claude Desktop, applied live. Pick one from a strip above the prompt with `/themes`.
 
 [![Switching themes with /themes in Claude Desktop](https://github.com/user-attachments/assets/0942815f-1ba0-4f46-9720-844bc9de81c1)](https://github.com/user-attachments/assets/0942815f-1ba0-4f46-9720-844bc9de81c1)
