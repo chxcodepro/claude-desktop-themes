@@ -1,0 +1,59 @@
+name: Build and release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.13.1'
+      - name: Check release version
+        run: |
+          $version = (Get-Content .claude-plugin/plugin.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must match the application version" }
+      - name: Package Sakura Night plugin
+        run: |
+          node --input-type=module -e "import {writeFileSync} from 'node:fs'; import {build} from './tools/build.mjs'; writeFileSync('extension/theme.js', build());"
+          if ($LASTEXITCODE -ne 0) { throw "Theme assembly failed" }
+          node --check extension/theme.js
+          if ($LASTEXITCODE -ne 0) { throw "Theme syntax check failed" }
+          $stage = Join-Path $env:RUNNER_TEMP 'sakura-night'
+          New-Item -ItemType Directory $stage -Force | Out-Null
+          foreach ($item in @('.claude-plugin','extension','hooks','skills','themes','tools','types','docs','README.md','LICENSE')) {
+            Copy-Item -LiteralPath $item -Destination $stage -Recurse -Force
+          }
+          New-Item -ItemType Directory release | Out-Null
+          $version = (Get-Content .claude-plugin/plugin.json -Raw | ConvertFrom-Json).version
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, (Join-Path $PWD "release/sakura-night-v$version.zip"))
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-assets
+          path: release/*
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:GITHUB_REF_NAME --verify-tag --title $env:GITHUB_REF_NAME --notes-file RELEASE_NOTES.md
+            if ($LASTEXITCODE -ne 0) { throw "Release creation failed" }
+          }
+          $assets = @(Get-ChildItem release -File | ForEach-Object FullName)
+          gh release upload $env:GITHUB_REF_NAME @assets --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Release upload failed" }

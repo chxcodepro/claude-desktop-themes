@@ -2,7 +2,6 @@
 
 Themes for Claude Desktop, applied live. Pick one from a strip above the prompt with `/themes`.
 
-[![Switching themes with /themes in Claude Desktop](docs/demo.gif)](https://github.com/user-attachments/assets/32f4bfa8-eecc-4993-8b02-3a0960ac27c3)
 
 ## Sakura Night
 
@@ -22,7 +21,6 @@ still go in your themes folder (see below) and show under **Your themes**.
 Ask Claude to "make me a theme", with a text idea, a picture, or both. The `make-theme` skill asks which kind you
 want, drafts it as an Artifact for you to approve, and then builds it.
 
-[![Claude making a new theme with the make-theme skill](docs/make-theme-demo.gif)](https://github.com/user-attachments/assets/128fd8a4-7061-43d6-8a54-7e9948964825)
 
 ## Before you install
 
@@ -39,12 +37,12 @@ belong to Anthropic.
 ## Install
 
 In Claude Desktop: open **Settings → Plugins**, press **Add → Add marketplace**, enter
-`https://github.com/0toshigami/claude-desktop-themes.git`, then install **themes-for-claude** from it.
+`https://github.com/chxcodepro/claude-desktop-themes.git`, then install **themes-for-claude** from it.
 
 Or, at the prompt of a Claude Code terminal session:
 
 ```
-/plugin install themes-for-claude --marketplace 0toshigami/claude-desktop-themes
+/plugin install themes-for-claude --marketplace chxcodepro/claude-desktop-themes
 ```
 
 Answer `y` to add the marketplace, then pick a scope.
@@ -52,7 +50,7 @@ Answer `y` to add the marketplace, then pick a scope.
 From a shell:
 
 ```bash
-claude plugin install themes-for-claude --marketplace 0toshigami/claude-desktop-themes
+claude plugin install themes-for-claude --marketplace chxcodepro/claude-desktop-themes
 ```
 
 ## First use
