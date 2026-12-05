@@ -12,6 +12,9 @@ body { background: transparent !important; }
 * { --df-bg-page-hsl: 0 0% 0% / 0 !important; --tile-shell-ground: transparent !important; }
 .root > .grid.bg-surface-1, main.dframe-content, .tiles-shell { background: transparent !important; }
 [data-testid=epitaxy-virtual-transcript] { background: transparent !important; }
+/* 聊天页：<main> 把 --ground 设成 --cds-surface-1，聊天列 [data-log] 用它铺满整块底色，背景图只在 Code 页露出来；
+   这里同样清掉（只用 data 属性定位，类名是每次发版都会变的哈希） */
+main[data-page] > [data-log], [data-claude-chat-column] { --ground: transparent !important; background: transparent !important; }
 /* sidebar and side panels: frosted glass over the picture */
 .dframe-root:not([data-collapsed]) .dframe-sidebar, [data-epitaxy-rail-column] {
   background: rgba(29, 20, 24, .45) !important; backdrop-filter: blur(14px);
@@ -37,7 +40,8 @@ body { background: transparent !important; }
 [class~="group/terminal"], [class~="group/terminal"] .xterm, [class~="group/terminal"] .xterm-viewport,
 [class~="group/terminal"] .xterm-screen { background-color: transparent !important; }
 /* a soft dark halo keeps the words clear over bright parts of the picture */
-.epitaxy-transcript-typography, [data-testid=start-card-clawd]::after, .dframe-sidebar {
+.epitaxy-transcript-typography, [data-claude-chat-column] [data-testid=transcript-list],
+[data-testid=start-card-clawd]::after, .dframe-sidebar {
   text-shadow: 0 0 3px #1d1418, 0 0 6px #1d1418, 0 0 10px rgba(29, 20, 24, .8);
 }
 
