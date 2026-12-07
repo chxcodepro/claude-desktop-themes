@@ -16,6 +16,10 @@ const BY_HAND = {
   windows: '手动添加用户环境变量 REACT_PROFILE=1',
   macos: '在终端里运行 launchctl setenv REACT_PROFILE 1',
 } as const
+const UNSET = {
+  windows: '手动删除用户环境变量 REACT_PROFILE',
+  macos: '在终端运行 launchctl unsetenv REACT_PROFILE',
+} as const
 const current = atom({ plugin: 'themes-for-claude', key: 'current' } as const, 'claude')
 // missing: no extension; restart: copied, but Claude Desktop has not loaded it yet
 type Setup = 'missing' | 'restart' | 'ready'
@@ -32,6 +36,12 @@ const CELLS: Record<number, string> = { 14: '小', 18: '中', 22: '大' }
 const veil = atom({ plugin: 'themes-for-claude', key: 'veil' } as const, LOOK.veil)
 const VEILS = [0, .2, .4, .6, .8]
 const isStripOpen = atom({ plugin: 'themes-for-claude', key: 'isStripOpen' } as const, false)
+// the strip shows one kind of theme at a time
+type Tab = 'live' | 'color' | 'mine'
+const TABS: Record<Tab, string> = { live: '动态壁纸', color: '配色主题', mine: '我的主题' }
+const tab = atom({ plugin: 'themes-for-claude', key: 'tab' } as const, 'live' as Tab)
+// 移除扩展 asks once more before it deletes anything
+const confirmRemove = atom({ plugin: 'themes-for-claude', key: 'confirmRemove' } as const, false)
 
 // Paths join with the separator the base path already uses: Windows paths hold a backslash, macOS ones never do
 const join = (base: string, ...parts: string[]) => [base, ...parts].join(base.includes('\\') ? '\\' : '/')
@@ -86,9 +96,6 @@ export const fileOf = (t: Theme, css = '', look: Look = LOOK, scene?: string, wi
         widget: widget || undefined }
     : {})
 
-const statusOf = (t: Theme | undefined, kind: 'idle' | 'tool' | 'error' | 'done', tool = '') =>
-  t?.status?.[kind].split('{tool}').join(tool)
-
 let mine: Theme[] = []
 const MINE = ['.claude', 'themes-for-claude']
 const mineDir = async ($: EngineInterface) => {
@@ -121,6 +128,7 @@ const loadMine = async ($: EngineInterface) => {
   sceneAt = Object.fromEntries(found.filter(t => t.wallpaper).map(t => [t.id, Math.round(at(`${t.id}.js`)!)]))
 }
 const allThemes = () => [...THEMES, ...mine]
+const tabOf = (t: Theme): Tab => mine.includes(t) ? 'mine' : t.wallpaper ? 'live' : 'color'
 
 let n = Date.now() // (so a reloaded module never repeats an event number)
 const active = async ($: EngineInterface) => {
@@ -194,15 +202,17 @@ const setProfile = async ($: EngineInterface, host: Host) => {
   await $.fs.write(agentFile(host), AGENT_PLIST)
   return (await $.process.run(['launchctl', 'setenv', 'REACT_PROFILE', '1'])).exitCode
 }
+// true when the apps started from now on no longer get REACT_PROFILE
 const clearProfile = async ($: EngineInterface, host: Host) => {
   if (host.os === 'windows') {
     // (setx first: it tells Windows, so apps started later see the change; reg delete then drops the empty value it leaves)
-    await $.process.run(['setx', 'REACT_PROFILE', ''])
+    const { exitCode } = await $.process.run(['setx', 'REACT_PROFILE', ''])
     await $.process.run(['reg', 'delete', 'HKCU\\Environment', '/v', 'REACT_PROFILE', '/f'])
-    return
+    return exitCode === 0
   }
-  await $.process.run(['launchctl', 'unsetenv', 'REACT_PROFILE'])
+  const { exitCode } = await $.process.run(['launchctl', 'unsetenv', 'REACT_PROFILE'])
   await $.process.run(['rm', '-f', agentFile(host)])
+  return exitCode === 0
 }
 
 const install = async ($: EngineInterface) => {
@@ -240,7 +250,8 @@ export const withoutOurs = (m: Manifest): Manifest | undefined => {
 const remove = async ($: EngineInterface) => {
   const host = await hostOf($)
   const dir = await slot($)
-  if (!host || !dir) return
+  await update($, confirmRemove, () => false)
+  if (!host || !dir) return $.ui.toast('未找到 Claude Desktop 的数据目录，无需移除扩展。')
   let manifest: Manifest | undefined
   try {
     manifest = JSON.parse(String(await $.fs.read(join(dir, 'manifest.json'))))
@@ -248,6 +259,7 @@ const remove = async ($: EngineInterface) => {
   // an unreadable manifest may still belong to another mod: then delete only our files, never the folder
   const rest = manifest && withoutOurs(manifest)
   let exitCode: number | null
+  let cleared = true
   if (!manifest || rest) {
     if (rest) await $.fs.write(join(dir, 'manifest.json'), JSON.stringify(rest, null, 2))
     const files = ['theme.js', ...OURS].map(f => join(dir, ...f.split('/')))
@@ -259,15 +271,14 @@ const remove = async ($: EngineInterface) => {
       ? ['cmd', '/c', 'del', '/q', ...files]
       : ['rm', '-f', '--', ...files.filter(f => !f.endsWith('*.js')), ...ownScenes]))
   } else {
-    await clearProfile($, host)
+    cleared = await clearProfile($, host)
     ;({ exitCode } = await $.process.run(host.os === 'windows' ? ['cmd', '/c', 'rmdir', '/s', '/q', dir] : ['rm', '-rf', dir]))
   }
   await update($, setup, () => 'missing')
   await update($, current, () => 'claude')
-  $.ui.status(undefined)
-  $.ui.toast(exitCode === 0
-    ? '扩展已移除。重启 Claude Desktop 后，就可以卸载这个插件了。'
-    : `有些文件没删掉，请到 ${dir} 手动删除`)
+  $.ui.toast(exitCode !== 0 ? `有些文件没删掉，请到 ${dir} 手动删除`
+    : !cleared ? `扩展已移除，但 REACT_PROFILE 仍已设置。${UNSET[host.os]}，然后重启 Claude Desktop。`
+    : '扩展已移除。重启 Claude Desktop 后，就可以卸载这个插件了。')
 }
 
 const pick = async ($: EngineInterface, t: Theme) => {
@@ -282,19 +293,20 @@ const pick = async ($: EngineInterface, t: Theme) => {
     { motion: await read($, motion), speed: await read($, speed), cell: await read($, cell), veil: await read($, veil) },
     own ? `scenes/${t.id}.js?v=${sceneAt[t.id]}` : undefined, t.css === undefined ? await css(`${t.id}.widget`) : ''))
   await update($, current, () => t.id)
-  $.ui.status(statusOf(t, 'idle'))
   $.ui.toast(`主题：${t.name}`)
 }
 
-const after = (list: number[], v: number) => list[(list.indexOf(v) + 1) % list.length] ?? v
-// a wallpaper setting moved on to its next value, and the worn theme written again with it
-const nextLook = async ($: EngineInterface, which: 'motion' | 'speed' | 'cell' | 'veil') => {
-  if (which === 'motion') await update($, motion, m => (m === 'grid' ? 'smooth' : 'grid'))
-  if (which === 'speed') await update($, speed, s => after(SPEEDS, s))
-  if (which === 'cell') await update($, cell, c => after(Object.keys(CELLS).map(Number), c))
-  if (which === 'veil') await update($, veil, v => after(VEILS, v))
+// a wallpaper setting changed, and the worn theme written again with it
+const relook = async ($: EngineInterface, set: () => Promise<unknown>) => {
+  await set()
   const now = await active($)
-  if (now) await pick($, now)
+  if (now?.wallpaper) await pick($, now)
+}
+
+// "+ 创建我的主题": the make-theme skill's opening line in the prompt box, never over a draft the person is writing
+const makeOwn = async ($: EngineInterface) => {
+  if ((await $.prompt.read()).text.trim()) return $.ui.toast('请先发送或清空草稿，再告诉 Claude：“帮我做一个主题”')
+  if ((await $.prompt.fill({ text: 'Make me a theme: ' })).refusal) $.ui.toast('输入框正在使用中。请告诉 Claude：“帮我做一个主题”')
 }
 
 export const register: Register = on => {
@@ -310,8 +322,8 @@ export const register: Register = on => {
       await update($, speed, () => (SPEEDS.includes(saved.speed) ? saved.speed : LOOK.speed))
       await update($, cell, () => (CELLS[saved.cell] ? saved.cell : LOOK.cell))
       await update($, veil, () => (VEILS.includes(saved.veil) ? saved.veil : LOOK.veil))
-      $.ui.status(statusOf(await active($), 'idle'))
     } catch {}
+    $.ui.status(undefined) // (what a version before 0.7.4 left there)
     return next(e)
   })
 
@@ -320,13 +332,19 @@ export const register: Register = on => {
     await loadMine($).catch(() => {})
     await rebuild($).catch(() => {})
     const open = await update($, isStripOpen, o => !o)
+    if (open) {
+      const id = await read($, current)
+      const worn = allThemes().find(t => t.id === id)
+      await update($, tab, () => (worn ? tabOf(worn) : 'color'))
+      await update($, confirmRemove, () => false)
+    }
     return { text: open ? '主题栏已在输入框上方打开。' : '主题栏已关闭。' }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await read($, isStripOpen))) return next(e)
     const els = $.ui.resolve(e)
-    const { Box, Text, Button } = els
+    const { Box, Text, Button, Select } = els
     const Svg = 'Svg' in els ? els.Svg : undefined
     const now = await read($, current)
     const stage = await read($, setup)
@@ -334,33 +352,53 @@ export const register: Register = on => {
     const pace = await read($, speed)
     const size = await read($, cell)
     const shade = await read($, veil)
+    const showing = await read($, tab)
+    const asking = await read($, confirmRemove)
     const os = (await hostOf($))?.os ?? 'windows'
     const worn = allThemes().find(t => t.id === now) ?? THEMES[0] as Theme
-    const row = (title: string, themes: Theme[]) => (
-      <Box key={`row-${title}`} flexDirection="column" gap="xs">
-        <Text dimColor>{title}</Text>
-        <Box flexDirection="row" flexWrap="wrap" gap={1}>
-          {themes.map(t => (
-            <Box key={`tile-${t.id}`} flexDirection="column" alignItems="center" gap="xs">
-              {Svg ? <Svg source={tile(t, t.id === now)} alt={`${t.name} 预览`} width={120} /> : null}
-              <Button key={`use-${t.id}`} label={t.id === now ? `✓ ${t.name}` : t.name} dimColor={t.id !== now}
-                onPress={() => pick($, t)} />            </Box>
-          ))}
-        </Box>
+    const shown = allThemes().filter(t => tabOf(t) === showing)
+    const removeButton = <Button key="remove" label="移除扩展" dimColor onPress={() => update($, confirmRemove, () => true)} />
+    // the whole tile is a hover scope: the pointer on the picture lights its name and shows its tagline in the header
+    const tileOf = (t: Theme) => (
+      <Box key={`tile-${t.id}`} hover={{ scope: `tip-${t.id}` }} flexDirection="column" alignItems="center" gap="xs">
+        {Svg ? <Svg source={tile(t, t.id === now)} alt={`${t.name} 预览`} width={100} /> : null}
+        <Button key={`use-${t.id}`} label={t.id === now ? `✓ ${t.name}` : t.name} dimColor={t.id !== now}
+          variant={t.id === now ? 'primary' : undefined} hover={{ dimColor: false }} onPress={() => pick($, t)} />
       </Box>
     )
+    const look = stage === 'ready' && (showing === 'live' || worn.wallpaper) ? (
+      <Box key="look" flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+        <Text dimColor>壁纸</Text>
+        <Select key="motion" label="动效" value={move}
+          options={Object.entries(MOTIONS).map(([value, label]) => ({ value, label }))}
+          onSelect={v => relook($, () => update($, motion, () => (v === 'smooth' ? 'smooth' : 'grid')))} />
+        <Select key="speed" label="速度" value={String(pace)}
+          options={SPEEDS.map(s => ({ value: String(s), label: `${s}×` }))}
+          onSelect={v => relook($, () => update($, speed, () => Number(v)))} />
+        <Select key="cell" label="大小" value={String(size)}
+          options={Object.entries(CELLS).map(([value, label]) => ({ value, label }))}
+          onSelect={v => relook($, () => update($, cell, () => Number(v)))} />
+        <Select key="veil" label="聊天区遮罩" value={String(shade)}
+          options={VEILS.map(v => ({ value: String(v), label: v ? `${Math.round(v * 100)}%` : '关' }))}
+          onSelect={v => relook($, () => update($, veil, () => Number(v)))} />
+      </Box>
+    ) : null
     return (
       <Box flexDirection="column" gap={1} paddingX={1}>
-        <Box flexDirection="row" alignItems="center" justifyContent="space-between">
-          <Text>
+        <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1}>
+          {/* what is worn, always in sight whichever tab is open: its picture and its name */}
+          <Box flexDirection="row" flexShrink={1} gap={1} alignItems="center">
             <Text weight="semibold">主题</Text>
-            <Text dimColor>{`  ·  ${worn.name}：${worn.tagline}`}</Text>
-          </Text>
-          <Box flexDirection="row" gap={1}>
-            {stage === 'missing' ? null
-              : <Button key="remove" label="移除扩展" dimColor onPress={() => remove($)} />}
-            <Button key="close" role="dismiss" label="关闭" onPress={() => update($, isStripOpen, () => false)} />
+            <Text dimColor>当前主题</Text>
+            {Svg ? <Svg source={tile(worn, false)} alt={`${worn.name} 预览`} width={48} /> : null}
+            <Text weight="semibold">{worn.name}</Text>
+            {shown.map(t => (
+              <Box key={`tip-${t.id}`} display="none" hover={{ scope: `tip-${t.id}`, display: 'flex' }} flexShrink={1}>
+                <Text dimColor italic wrap="truncate-end">{`  —  ${t.name}: ${t.tagline}`}</Text>
+              </Box>
+            ))}
           </Box>
+          <Button key="close" role="dismiss" label="关闭" onPress={() => update($, isStripOpen, () => false)} />
         </Box>
         {stage === 'missing' ? (
           <Box key="notice" flexDirection="column" gap="xs" padding={1} borderStyle="round" borderColor="warning">
@@ -376,22 +414,39 @@ export const register: Register = on => {
             <Text>{`完全退出 Claude Desktop（${QUIT[os]}），重新打开后输入 /themes。`}</Text>
             <Text dimColor>{`重启后还停在这一步？${BY_HAND[os]}，然后再重启一次。`}</Text>
           </Box>
-        ) : worn.wallpaper && (
-          <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
-            <Text dimColor>壁纸：</Text>
-            <Text dimColor>动效</Text>
-            <Button key="motion" label={MOTIONS[move]} onPress={() => nextLook($, 'motion')} />
-            <Text dimColor>速度</Text>
-            <Button key="speed" label={`${pace}×`} onPress={() => nextLook($, 'speed')} />
-            <Text dimColor>大小</Text>
-            <Button key="cell" label={CELLS[size]} onPress={() => nextLook($, 'cell')} />
-            <Text dimColor>聊天区遮罩</Text>
-            <Button key="veil" label={shade ? `${Math.round(shade * 100)}%` : '关'} onPress={() => nextLook($, 'veil')} />
+        ) : (
+          <Box key="tabs" flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+            <Box flexDirection="row" gap="xs">
+              {(Object.keys(TABS) as Tab[]).map(k => (
+                <Button key={`tab-${k}`} label={k === tabOf(worn) ? `● ${TABS[k]}` : TABS[k]} variant={k === showing ? 'primary' : undefined}
+                  dimColor={k !== showing} onPress={() => update($, tab, () => k)} />
+              ))}
+            </Box>
+            {asking ? null : removeButton}
           </Box>
         )}
-        {stage === 'ready' && THEMES.some(t => t.wallpaper) ? row('动态壁纸', THEMES.filter(t => t.wallpaper)) : null}
-        {stage === 'ready' ? row('配色主题', THEMES.filter(t => !t.wallpaper)) : null}
-        {stage === 'ready' && mine.length ? row('我的主题', mine) : null}
+        {/* (right under the button that asked, so it is in sight however far the tiles scroll) */}
+        {stage === 'missing' ? null : asking ? (
+          <Box key="confirm" flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+            <Text color="warning">移除扩展？重启后 Claude Desktop 将恢复原本的外观。</Text>
+            <Button key="remove-yes" label="移除" onPress={() => remove($)} />
+            <Button key="remove-no" label="取消" dimColor onPress={() => update($, confirmRemove, () => false)} />
+          </Box>
+        ) : stage === 'restart' ? (
+          <Box key="footer" flexDirection="row" justifyContent="flex-end">{removeButton}</Box>
+        ) : null}
+        {look}
+        {stage === 'ready' ? (
+          <Box key="tiles" flexDirection="row" flexWrap="wrap" gap={1}>
+            {shown.map(tileOf)}
+            {showing === 'mine' ? (
+              <Box key="make" flexDirection="column" justifyContent="center" alignItems="center" gap="xs">
+                <Button key="make-own" label="+ 创建我的主题" onPress={() => makeOwn($)} />
+                <Text dimColor>从想法或图片开始</Text>
+              </Box>
+            ) : null}
+          </Box>
+        ) : null}
       </Box>
     )
   })
@@ -411,21 +466,14 @@ export const register: Register = on => {
     const t = await active($).catch(() => undefined)
     if (!t) return next(e)
     signal($, 'tool', e.tool, 'thinking')
-    $.ui.status(statusOf(t, 'tool', e.tool))
     const result = await next(e)
-    if (result.isError) {
-      signal($, 'error', e.tool)
-      $.ui.status(statusOf(t, 'error', e.tool))
-    }
+    if (result.isError) signal($, 'error', e.tool)
     return result
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
     const t = e.agentId ? undefined : await active($).catch(() => undefined)
-    if (t) {
-      signal($, 'done', '', 'idle')
-      $.ui.status(statusOf(t, 'done'))
-    }
+    if (t) signal($, 'done', '', 'idle')
     return next(e)
   })
 }

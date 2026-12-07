@@ -13,7 +13,6 @@ export const THEMES: Theme[] = [
       'cds-shadow-lg': '0 12px 32px rgba(0, 0, 0, .45), 0 0 0 1px rgba(240, 143, 174, .08)',
       'cds-ease-out': 'cubic-bezier(.34, 1.56, .64, 1)', 'cds-dur-base': '.3s',
     },
-    status: { idle: '🌸', tool: '🌸 {tool}…', error: '🥀 {tool} 失败', done: '🌙 完成' },
     deco: `<path d="M222 10 a11 11 0 1 0 6 20 a9 9 0 1 1 -6 -20 Z" fill="#f3e1e8" opacity=".22"/>
 <g fill="#f4a6bd" opacity=".75"><ellipse cx="100" cy="20" rx="5" ry="3" transform="rotate(30 100 20)"/>
 <ellipse cx="190" cy="90" rx="5" ry="3" transform="rotate(-20 190 90)"/>
@@ -64,14 +63,11 @@ export const parseUserTheme = (json: string, css?: string, scene = false): Theme
   if (!str(t.name, 60) || !hex(t.bg) || !hex(t.text) || !hex(t.accent)) return undefined
   const vars = Object.fromEntries(Object.entries(t.vars && typeof t.vars === 'object' ? t.vars : {})
     .filter(([k, v]) => /^[a-z][a-z0-9-]{0,80}$/.test(k) && str(v, 500)))
-  const s = t.status as Record<string, unknown> | undefined
-  const status = s && ['idle', 'tool', 'error', 'done'].every(k => str(s[k], 80))
-    ? { idle: String(s.idle), tool: String(s.tool), error: String(s.error), done: String(s.done) } : undefined
   return {
     id: t.id, name: String(t.name), tagline: str(t.tagline, 200) ? String(t.tagline) : '',
     wallpaper: scene && t.wallpaper === t.id ? t.id : undefined,
     bg: String(t.bg), text: String(t.text), accent: String(t.accent),
-    font: str(t.font, 200) ? String(t.font) : undefined, vars, status,
+    font: str(t.font, 200) ? String(t.font) : undefined, vars,
     deco: str(t.deco, 40000) ? String(t.deco) : undefined, css: css || undefined,
   }
 }
